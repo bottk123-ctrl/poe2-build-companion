@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Дуэлянт — журнал прокачки · PoE 2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Russo+One&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <h1 id="brand-title">Дуэлянт</h1>
+        <p id="brand-sub">Мастер оружия · путь от Акта 1 до Жертвы Оро</p>
+      </div>
+    </div>
+    <p class="save-note" id="save-note">Галочки и уровень сохраняются в этом браузере</p>
+  </header>
+
+  <!-- панель выбора/подключения билда (плагин build-manager) -->
+  <div id="slot-buildbar"></div>
+
+  <!-- сюда плагины кладут «Следующий шаг» и прочее над уровнем -->
+  <div id="slot-top"></div>
+
+  <section class="console" aria-label="Уровень персонажа">
+    <div class="lvl-block">
+      <div class="lvl-line"><span class="lvl" id="lvl-num">1</span><span class="lvl-unit">уровень</span></div>
+      <div class="lvl-meta"><span class="chip" id="lvl-stage">Акт 1 · Первые шаги</span></div>
+    </div>
+    <div class="lvl-control">
+      <div class="slider-wrap">
+        <input type="range" id="lvl" min="1" max="100" step="1" value="1" aria-label="Уровень персонажа">
+        <div class="flags" aria-hidden="true">
+          <span class="flag" data-lvl="23" style="--x:.2222"><i></i><b>23 · Вихрь</b></span>
+          <span class="flag oro" data-lvl="54" style="--x:.5354"><i></i><b>54 · Жертва Оро</b></span>
+        </div>
+      </div>
+      <div class="btns">
+        <button type="button" class="step" data-step="-1" aria-label="Уровень на 1 меньше">−</button>
+        <button type="button" class="step" data-step="1" aria-label="Уровень на 1 больше">+</button>
+        <span class="jump-label">Быстро:</span>
+        <button type="button" class="jump" data-jump="1">1</button>
+        <button type="button" class="jump" data-jump="23">23</button>
+        <button type="button" class="jump" data-jump="54">54</button>
+        <button type="button" class="jump" data-jump="60">60+</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- сюда плагины кладут поиск, автоуровень, шрифт, бэкап и т.п. -->
+  <div id="slot-tools"></div>
+
+  <main class="grid">
+    <section class="panel" id="now" aria-live="polite"></section>
+    <aside class="side">
+      <section class="panel" id="tree"></section>
+      <section class="panel" id="swap"></section>
+      <section class="panel" id="progress"></section>
+      <!-- сюда плагины кладут боковые панели -->
+      <div id="slot-aside"></div>
+    </aside>
+  </main>
+
+  <section class="road" id="road" aria-label="Все этапы прокачки"></section>
+
+  <!-- сюда плагины кладут словарь и прочее под дорогой -->
+  <div id="slot-footer"></div>
+
+  <footer class="foot">
+    <p>Опирается на гайды: <a href="https://mobalytics.gg/poe-2/builds/ulfhednar-duelist-league-starter" target="_blank" rel="noopener">Ulfhednar — Дуэлянт с Жертвой Оро</a>, <a href="https://www.poebuilds.cc/poe2/build/-4QIiKmtdzg" target="_blank" rel="noopener">Perra Gaming — «Адский шаг»</a>, <a href="https://pathofexile2guide.com/duelist-leveling-build/" target="_blank" rel="noopener">разбор прокачки Дуэлянта 1.0</a>.<br>
+    Файл работает офлайн. Прогресс хранится только в этом браузере — если чистишь историю, галочки сбросятся.</p>
+  </footer>
+</div>
+
+<!-- фиксированный слой для поповеров и уведомлений плагинов -->
+<div id="slot-layer"></div>
+
+<script src="builds/duelist-oro.js"></script>
+<script src="app.js"></script>
+<script src="features/build-manager.js"></script>
+<script src="features/next-step.js"></script>
+<script src="features/cheatsheet.js"></script>
+<script src="features/craft-helper.js"></script>
+<script src="features/tips.js"></script>
+<script src="features/glossary.js"></script>
+<script src="features/copy-search.js"></script>
+<script src="features/autolevel.js"></script>
+<script src="features/export-import.js"></script>
+<script src="features/ux-tweaks.js"></script>
+<script src="features/zone-guide.js"></script>
+<script src="features/journal.js"></script>
+<script src="features/scene-3d.js"></script>
+</body>
+</html>

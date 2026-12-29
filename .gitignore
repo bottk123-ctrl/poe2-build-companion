@@ -1,0 +1,14 @@
+# локальные данные пользователя
+state.json
+custom_builds.json
+auto_config.json
+
+# python
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# служебное
+Thumbs.db
+desktop.ini
+*.log

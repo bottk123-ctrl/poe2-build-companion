@@ -1,0 +1,5 @@
+{
+  "_комментарий": "Скопируй в auto_config.json рядом с auto_level.py и поправь под себя. Файл необязателен: без него лог ищется автоматически, а ник на pathofexile.com можно ввести прямо в панели «Автоуровень».",
+  "account": "",
+  "client_log": "E:\\SteamLibrary\\steamapps\\common\\Path of Exile 2\\logs\\Client.txt"
+}
