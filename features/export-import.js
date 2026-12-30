@@ -12,6 +12,10 @@
   var host = document.getElementById('slot-aside');
   if (!app || !host || document.getElementById('ei-panel')) return;
 
+  var IS_SYNC = false;
+  try { IS_SYNC = !!(typeof app.isSync === 'function' && app.isSync()); } catch (e) { IS_SYNC = false; }
+  var MAX_BACKUPS = 8;
+
   /* ---------- parsing / validation ---------- */
   function parseProgress(text){
     var badFile = { ok: false, error: ERR_NOT_SAVE };
@@ -81,6 +85,16 @@
     '.ei-status.is-ok{color:var(--ok)}',
     '.ei-status.is-error{padding-left:9px;border-left:2px solid var(--blood);color:#e7a38f}',
     '.ei-status.is-info{color:var(--ink-dim)}',
+    '.ei-backups{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}',
+    '.ei-backups-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}',
+    '.ei-backups-title{margin:0;font:600 13.5px/1.3 var(--f-body);color:var(--ink-dim)}',
+    '.ei-backups-head .ei-btn{flex:0 0 auto;min-height:30px;padding:6px 10px;font-size:12px}',
+    '.ei-backups-list{display:flex;flex-direction:column;gap:6px;margin-top:9px}',
+    '.ei-backups-list[hidden]{display:none}',
+    '.ei-backup{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border:1px solid var(--line);border-radius:2px;background:#16110e;color:var(--ink-dim);font-size:12.5px;line-height:1.35}',
+    '.ei-backup-date{min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}',
+    '.ei-backup .ei-btn{flex:0 0 auto;min-height:28px;padding:5px 9px;font-size:12px}',
+    '.ei-backups-empty{margin:0;color:var(--mute);font-size:12.5px;line-height:1.4}',
     '@media (max-width:900px){.ei-panel{padding:18px 16px}}'
   ].join('\n');
 
@@ -101,6 +115,15 @@
       '</div>' +
       '<input type="file" class="ei-file" id="ei-file" accept=".json,application/json" tabindex="-1" aria-hidden="true">' +
       '<p class="ei-status" id="ei-status" role="status" aria-live="polite"></p>' +
+      (IS_SYNC ? (
+        '<div class="ei-backups" id="ei-backups">' +
+          '<div class="ei-backups-head">' +
+            '<h3 class="ei-backups-title">Копии на сервере</h3>' +
+            '<button type="button" class="ei-btn ei-btn-secondary" id="ei-backups-toggle" aria-expanded="false">Показать копии</button>' +
+          '</div>' +
+          '<div class="ei-backups-list" id="ei-backups-list" hidden></div>' +
+        '</div>'
+      ) : '') +
     '</section>'
   );
 
@@ -212,6 +235,123 @@
       fileInput.value = '';
       setStatus(ERR_READ, 'error');
     }
+  }
+
+  /* ---------- server backups (только при синхронизации через локальный сервер) ---------- */
+  var backupsBtn = document.getElementById('ei-backups-toggle');
+  var backupsList = document.getElementById('ei-backups-list');
+  var backupsShown = false;
+
+  function pad2(n){ return (n < 10 ? '0' : '') + n; }
+
+  function fmtBackupDate(mtime){
+    var ms = Number(mtime);
+    if (!isFinite(ms)) return '—';
+    if (ms < 1e12) ms *= 1000; /* сервер отдаёт секунды */
+    var d = new Date(ms);
+    if (isNaN(d.getTime())) return '—';
+    return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' +
+      pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function clearBackupsList(){
+    if (!backupsList) return;
+    while (backupsList.firstChild) backupsList.removeChild(backupsList.firstChild);
+  }
+
+  function makeBackupRow(item){
+    var row = document.createElement('div');
+    row.className = 'ei-backup';
+    var date = document.createElement('span');
+    date.className = 'ei-backup-date';
+    date.textContent = fmtBackupDate(item.mtime);
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ei-btn ei-btn-secondary';
+    btn.textContent = 'Восстановить';
+    btn.addEventListener('click', function(){ restoreBackup(item, btn); });
+    row.appendChild(date);
+    row.appendChild(btn);
+    return row;
+  }
+
+  function loadBackups(){
+    if (!backupsList) return;
+    setStatus('Смотрю копии на сервере…', 'info');
+    fetch('/api/backups', { cache: 'no-store' }).then(function(r){
+      return r.ok ? r.json() : null;
+    }).then(function(j){
+      if (!backupsShown) return;
+      clearBackupsList();
+      var items = j && Array.isArray(j.items) ? j.items.slice(0, MAX_BACKUPS) : [];
+      if (!items.length) {
+        var empty = document.createElement('p');
+        empty.className = 'ei-backups-empty';
+        empty.textContent = 'Копий на сервере пока нет — они появятся после первого сохранения.';
+        backupsList.appendChild(empty);
+        setStatus('Копий на сервере пока нет.', 'info');
+        return;
+      }
+      items.forEach(function(item){
+        if (item && typeof item.name === 'string') backupsList.appendChild(makeBackupRow(item));
+      });
+      setStatus('Копий на сервере: ' + items.length, 'info');
+    }).catch(function(){
+      setStatus('Не получилось получить список копий с сервера.', 'error');
+    });
+  }
+
+  function restoreBackup(item, btn){
+    if (!item || typeof item.name !== 'string') return;
+    var label = fmtBackupDate(item.mtime);
+    var ok = false;
+    try {
+      ok = window.confirm('Восстановить состояние из копии от ' + label +
+        '? Текущий прогресс заменится (но останется в копиях).');
+    } catch (e) { ok = false; }
+    if (!ok) {
+      setStatus('Восстановление отменено — текущий прогресс не изменён.', 'info');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    setStatus('Восстанавливаю копию от ' + label + '…', 'info');
+    fetch('/api/backups/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: item.name })
+    }).then(function(r){
+      return r.json().then(function(j){ return { ok: r.ok, j: j }; }, function(){ return { ok: r.ok, j: null }; });
+    }).then(function(res){
+      if (btn) btn.disabled = false;
+      var st = res.ok && res.j && res.j.ok ? res.j.state : null;
+      if (!st || typeof st !== 'object' || Array.isArray(st)) {
+        var msg = res.j && res.j.error ? String(res.j.error) : 'сервер не вернул состояние';
+        setStatus('Не получилось восстановить: ' + msg, 'error');
+        return;
+      }
+      app.setState({
+        level: typeof st.level === 'number' ? st.level : 1,
+        done: (st.done && typeof st.done === 'object' && !Array.isArray(st.done)) ? st.done : {},
+        notes: typeof st.notes === 'string' ? st.notes : ''
+      });
+      var after = app.getState();
+      updateSummary();
+      setStatus('Восстановлено: уровень ' + after.level + ', ' + countDone(after) + ' галочек', 'ok');
+    }).catch(function(){
+      if (btn) btn.disabled = false;
+      setStatus('Не получилось восстановить: сервер не ответил.', 'error');
+    });
+  }
+
+  if (IS_SYNC && backupsBtn && backupsList) {
+    backupsBtn.addEventListener('click', function(){
+      backupsShown = !backupsShown;
+      backupsBtn.textContent = backupsShown ? 'Скрыть копии' : 'Показать копии';
+      backupsBtn.setAttribute('aria-expanded', backupsShown ? 'true' : 'false');
+      backupsList.hidden = !backupsShown;
+      if (backupsShown) loadBackups();
+      else clearBackupsList();
+    });
   }
 
   saveBtn.addEventListener('click', saveToFile);

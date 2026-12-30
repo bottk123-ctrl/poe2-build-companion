@@ -1,6 +1,9 @@
 # локальные данные пользователя
 state.json
 custom_builds.json
+state.corrupt-*.json
+custom_builds.corrupt-*.json
+backups/
 auto_config.json
 
 # python

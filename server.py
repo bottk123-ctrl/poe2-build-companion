@@ -11,8 +11,12 @@
   POST   /api/custom-builds      — добавить/обновить билд (upsert по id)
   DELETE /api/custom-builds?id=… — удалить билд по id
   GET    /api/auto[?account=...] — авто-определение уровня через auto_level.py (если рядом)
+  GET    /api/backups            — список автобэкапов state.json из backups/
+  POST   /api/backups/restore    — восстановить state.json из копии {"name": "state-….json"}
 Если порт уже занят — тихо выходит с кодом 0 (значит сервер уже запущен).
-state.json и custom_builds.json по прямому URL не отдаются (404).
+state.json, custom_builds.json, state.corrupt-*.json и backups/* по прямому URL не отдаются (404).
+CORS: только Origin http://127.0.0.1:<порт>, http://localhost:<порт> и null (file://);
+чужие Origin на /api/* получают 403. Host проверяется от DNS-rebinding.
 """
 
 from __future__ import annotations
@@ -26,13 +30,16 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(ROOT, "state.json")
 CUSTOM_PATH = os.path.join(ROOT, "custom_builds.json")
+BACKUPS_DIR = os.path.join(ROOT, "backups")
 AUTO_PATH = os.path.join(ROOT, "auto_level.py")
+BACKUP_KEEP = 20
 
 
 def _env_port():
@@ -51,6 +58,12 @@ MAX_BODY = 1024 * 1024
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,47}")
 # внутренние данные — по прямому URL отдаём 404
 HIDDEN_STATIC = frozenset({"state.json", "custom_builds.json"})
+HIDDEN_DIRS = frozenset({"backups"})
+# строгий шаблон имени копии состояния: state-YYYYMMDD-HHMMSS.json
+BACKUP_NAME_RE = re.compile(r"state-\d{8}-\d{6}\.json")
+# сеть: только локальный хост и свои Origin (+ null для file://)
+ALLOWED_HOSTS = frozenset({"127.0.0.1:%d" % PORT, "localhost:%d" % PORT})
+ALLOWED_ORIGINS = frozenset({"http://127.0.0.1:%d" % PORT, "http://localhost:%d" % PORT})
 
 _state_lock = threading.Lock()
 _custom_lock = threading.RLock()
@@ -122,11 +135,139 @@ def normalize_state(raw):
     return out
 
 
-def read_state():
+def _atomic_write_bytes(path, data, prefix=".tmp-"):
+    """Атомарная запись байтов: temp рядом + fsync + os.replace."""
+    directory = os.path.dirname(path) or ROOT
+    fd, tmp = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as fh:
-            return normalize_state(json.load(fh))
-    except (OSError, ValueError):
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _backup_names(prefix):
+    pattern = re.compile(re.escape(prefix) + r"-\d{8}-\d{6}\.json")
+    try:
+        names = os.listdir(BACKUPS_DIR)
+    except OSError:
+        return []
+    return [n for n in names if pattern.fullmatch(n)]
+
+
+def _backup_file(src_path, prefix):
+    """Сохранить копию текущего файла в backups/ и подчистить старые. Ошибки не ломают запись."""
+    try:
+        with open(src_path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    try:
+        os.makedirs(BACKUPS_DIR, exist_ok=True)
+    except OSError:
+        return None
+    # имя = метка времени; при совпадении секунды берём следующую, но всегда больше
+    # максимальной существующей метки (иначе «будущие» имена могли бы повториться)
+    stamp = int(time.time())
+    prefix_len = len(prefix) + 1
+    for name in _backup_names(prefix):
+        try:
+            t = time.mktime(time.strptime(name[prefix_len:-5], "%Y%m%d-%H%M%S"))
+        except (ValueError, OverflowError):
+            continue
+        if t >= stamp:
+            stamp = int(t) + 1
+    target = None
+    for _ in range(120):
+        name = "%s-%s.json" % (prefix, time.strftime("%Y%m%d-%H%M%S", time.localtime(stamp)))
+        path = os.path.join(BACKUPS_DIR, name)
+        if not os.path.exists(path):
+            target = path
+            break
+        stamp += 1
+    if target is None:
+        return None
+    try:
+        _atomic_write_bytes(target, data, prefix=".backup-")
+    except OSError:
+        return None
+    names = _backup_names(prefix)
+    names.sort(reverse=True)  # имя = метка времени; свежие первыми
+    for old in names[BACKUP_KEEP:]:
+        try:
+            os.unlink(os.path.join(BACKUPS_DIR, old))
+        except OSError:
+            pass
+    return target
+
+
+def _newest_backup(prefix):
+    """Самый свежий валидный JSON-бэкап prefix-*.json → (path, bytes) или (None, None)."""
+    names = _backup_names(prefix)
+    names.sort(reverse=True)
+    for name in names:
+        path = os.path.join(BACKUPS_DIR, name)
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            json.loads(raw.decode("utf-8"))
+            return path, raw
+        except (OSError, ValueError):
+            continue
+    return None, None
+
+
+def _quarantine_corrupt(path, prefix):
+    """Переименовать битый файл в <prefix>.corrupt-<ts>.json; вернуть новый путь или None."""
+    base = "%s.corrupt-%s.json" % (prefix, time.strftime("%Y%m%d-%H%M%S"))
+    target = os.path.join(ROOT, base)
+    n = 2
+    while os.path.exists(target):
+        target = os.path.join(ROOT, base[:-5] + "-%d.json" % n)
+        n += 1
+    try:
+        os.replace(path, target)
+        return target
+    except OSError:
+        return None
+
+
+def read_state():
+    with _state_lock:
+        if not os.path.isfile(STATE_PATH):
+            return default_state()
+        try:
+            with open(STATE_PATH, "r", encoding="utf-8") as fh:
+                return normalize_state(json.load(fh))
+        except OSError:
+            return default_state()
+        except ValueError:
+            pass  # битый JSON (или не UTF-8) — пробуем восстановиться
+        _quarantine_corrupt(STATE_PATH, "state")
+        _, raw = _newest_backup("state")
+        if raw is not None:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                data = None
+            if isinstance(data, dict):
+                try:
+                    _atomic_write_bytes(STATE_PATH, raw, prefix=".state-")
+                except OSError:
+                    pass
+                out = normalize_state(data)
+                out["recovered"] = True
+                return out
         return default_state()
 
 
@@ -134,23 +275,57 @@ def write_state(raw):
     state = normalize_state(raw)
     text = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
     with _state_lock:
-        fd, tmp = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=ROOT)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp, STATE_PATH)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _backup_file(STATE_PATH, "state")
+        _atomic_write_bytes(STATE_PATH, text.encode("utf-8"), prefix=".state-")
     return state
+
+
+def list_backups():
+    """Список копий состояния (свежие первыми): name, mtime (сек), size."""
+    items = []
+    for name in _backup_names("state"):
+        path = os.path.join(BACKUPS_DIR, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        items.append({"name": name, "mtime": int(st.st_mtime), "size": int(st.st_size)})
+    items.sort(key=lambda it: it["name"], reverse=True)  # имя = метка времени копии
+    return items
+
+
+def restore_state_backup(name):
+    """Восстановить state.json из копии state-*.json. → (state, None) или (None, (code, error))."""
+    if not isinstance(name, str) or not BACKUP_NAME_RE.fullmatch(name):
+        return None, (400, "некорректное имя копии")
+    path = os.path.join(BACKUPS_DIR, name)
+    if not os.path.isfile(path):
+        return None, (404, "копия не найдена")
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None, (404, "копия не найдена")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, (400, "копия повреждена")
+    if not isinstance(data, dict):
+        return None, (400, "копия повреждена")
+    with _state_lock:
+        # текущее состояние — в копии (только если оно валидно, чтобы не затереть хорошие копии)
+        try:
+            with open(STATE_PATH, "rb") as fh:
+                cur = fh.read()
+            json.loads(cur.decode("utf-8"))
+            _backup_file(STATE_PATH, "state")
+        except (OSError, ValueError):
+            pass
+        try:
+            _atomic_write_bytes(STATE_PATH, raw, prefix=".state-")
+        except OSError as exc:
+            return None, (500, "не удалось записать state.json: %s" % exc)
+    return normalize_state(data), None
 
 
 # --------------------------------------------------------------------------- custom builds
@@ -175,36 +350,41 @@ def validate_build(raw):
 
 
 def read_custom_builds():
-    """Прочитать custom_builds.json (нет файла / битый → [])."""
-    try:
-        with open(CUSTOM_PATH, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [item for item in data if isinstance(item, dict)]
+    """Прочитать custom_builds.json (нет файла → []; битый → .corrupt + последний бэкап/[])."""
+    with _custom_lock:
+        if not os.path.isfile(CUSTOM_PATH):
+            return []
+        try:
+            with open(CUSTOM_PATH, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except OSError:
+            return []
+        except ValueError:
+            _quarantine_corrupt(CUSTOM_PATH, "custom_builds")
+            _, raw = _newest_backup("custom_builds")
+            if raw is None:
+                return []
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return []
+            if not isinstance(data, list):
+                return []
+            try:
+                _atomic_write_bytes(CUSTOM_PATH, raw, prefix=".custom-")
+            except OSError:
+                pass
+            return [item for item in data if isinstance(item, dict)]
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict)]
 
 
 def _write_custom_builds(builds):
     text = json.dumps(builds, ensure_ascii=False, indent=2) + "\n"
     with _custom_lock:
-        fd, tmp = tempfile.mkstemp(prefix=".custom-", suffix=".tmp", dir=ROOT)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
-            os.replace(tmp, CUSTOM_PATH)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _backup_file(CUSTOM_PATH, "custom_builds")
+        _atomic_write_bytes(CUSTOM_PATH, text.encode("utf-8"), prefix=".custom-")
 
 
 def upsert_custom_build(build):
@@ -276,7 +456,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- helpers -----------------------------------------------------------
     def _cors(self, allow_headers="Content-Type"):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = getattr(self, "_allow_origin", None)
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", allow_headers)
         self.send_header("Access-Control-Max-Age", "600")
@@ -303,20 +487,61 @@ class Handler(BaseHTTPRequestHandler):
     def _not_found(self):
         self._send_bytes(404, "Не найдено".encode("utf-8"), "text/plain; charset=utf-8")
 
+    def _cors_origin(self):
+        """Origin из запроса, если он разрешён (свой порт или null для file://), иначе None."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return None
+        if origin == "null" or origin in ALLOWED_ORIGINS:
+            return origin
+        return None
+
+    def _guard(self, path):
+        """Проверить Host (DNS-rebinding) и Origin. False — 403 уже отправлен."""
+        self._allow_origin = self._cors_origin()
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in ALLOWED_HOSTS:
+            self._allow_origin = None
+            if path.startswith("/api/"):
+                self._send_json(403, {"ok": False, "error": "запрещённый хост"})
+            else:
+                self._send_bytes(403, "Запрещённый хост".encode("utf-8"), "text/plain; charset=utf-8")
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and self._allow_origin is None and path.startswith("/api/"):
+            # чужой Origin: 403 JSON без CORS-заголовков
+            self._send_json(403, {"ok": False, "error": "запрещённый источник"})
+            return False
+        return True
+
+    def _content_type_json(self):
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return ctype == "application/json"
+
     # --- verbs -------------------------------------------------------------
     def do_OPTIONS(self):
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        if not self._guard(path):
+            return
         self.send_response(204)
+        self.send_header("Content-Length", "0")
         self._cors(self.headers.get("Access-Control-Request-Headers") or "Content-Type")
         self.end_headers()
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._guard(path):
+            return
         if path == "/api/state":
             self._send_json(200, read_state())
             return
         if path == "/api/custom-builds":
             self._send_json(200, read_custom_builds())
+            return
+        if path == "/api/backups":
+            self._send_json(200, {"ok": True, "items": list_backups()})
             return
         if path == "/api/auto":
             qs = parse_qs(parsed.query)
@@ -358,8 +583,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
-        if path not in ("/api/state", "/api/custom-builds"):
+        if not self._guard(path):
+            return
+        if path not in ("/api/state", "/api/custom-builds", "/api/backups/restore"):
             self._send_json(404, {"ok": False, "error": "не найдено"})
+            return
+        if not self._content_type_json():
+            # тело не читаем — закрываем соединение, чтобы не рассинхронизировать keep-alive
+            self.close_connection = True
+            self._send_json(415, {"ok": False, "error": "нужен Content-Type: application/json"})
             return
         data, err = self._read_json_body()
         if err is not None:
@@ -367,6 +599,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(data, dict):
             self._send_json(400, {"ok": False, "error": "ожидается JSON-объект"})
+            return
+        if path == "/api/backups/restore":
+            state, problem = restore_state_backup(data.get("name"))
+            if problem is not None:
+                self._send_json(problem[0], {"ok": False, "error": problem[1]})
+                return
+            self._send_json(200, {"ok": True, "state": state})
             return
         if path == "/api/state":
             try:
@@ -390,6 +629,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+        if not self._guard(path):
+            return
         if path != "/api/custom-builds":
             self._send_json(404, {"ok": False, "error": "не найдено"})
             return
@@ -417,10 +658,17 @@ class Handler(BaseHTTPRequestHandler):
         if not parts or any(p == ".." or p.startswith(".") for p in parts):
             self._not_found()
             return
-        # внутренние данные (state.json, custom_builds.json) по прямому URL не отдаём
-        if len(parts) == 1 and parts[0].lower() in HIDDEN_STATIC:
+        # внутренние данные (state.json, custom_builds.json, state.corrupt-*, backups/*) не отдаём
+        if parts[0].lower() in HIDDEN_DIRS:
             self._not_found()
             return
+        if len(parts) == 1:
+            low = parts[0].lower()
+            if (low in HIDDEN_STATIC
+                    or (low.startswith("state.") and low.endswith(".json"))
+                    or (low.startswith("custom_builds.") and low.endswith(".json"))):
+                self._not_found()
+                return
         ctype = STATIC_MIME.get(os.path.splitext(parts[-1])[1].lower())
         if ctype is None:
             self._not_found()

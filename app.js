@@ -16,6 +16,31 @@
   var isObj = function(o){ return !!o && typeof o === 'object' && !Array.isArray(o); };
   var clone = function(o){ return JSON.parse(JSON.stringify(o)); };
 
+  /* ---------- escaping (XSS) ---------- */
+  var ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  /* Полное экранирование: для атрибутов (data-*, href) и любого текста без разметки. */
+  function esc(s){
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(ch){ return ESC_MAP[ch]; });
+  }
+  /* Текст билда для innerHTML: экранируем всё, затем возвращаем только простые теги
+     без атрибутов (<b>, <i>, <em>, <strong>, <br>) — они исторически встречаются в заметках.
+     Любой другой тег/атрибут остаётся текстом. */
+  function sanitize(s){
+    var out = esc(s);
+    out = out.replace(/&lt;(\/?)(b|i|em|strong)&gt;/gi, '<$1$2>');
+    out = out.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+    return out;
+  }
+  /* URL для href: только http/https, кавычки и прочее экранируются. */
+  function safeUrl(url){
+    var u = String(url == null ? '' : url).trim();
+    return /^https?:\/\//i.test(u) ? esc(u) : '';
+  }
+  /* Значение для селектора в кавычках: input[data-task="..."] */
+  function cssAttr(s){
+    return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
   /* Мягкая нормализация новых полей этапа: пустые и битые элементы пропускаем. */
   function normPairs(list, keyField, textField){
     var out = [];
@@ -515,60 +540,60 @@
   function taskHtml(t, ctx, tag){
     var done = !!state.done[t.id];
     return '<label class="task' + (done ? ' done' : '') + '">' +
-      '<input type="checkbox" data-task="' + t.id + '" data-ctx="' + ctx + '"' + (done ? ' checked' : '') + '>' +
+      '<input type="checkbox" data-task="' + esc(t.id) + '" data-ctx="' + esc(ctx) + '"' + (done ? ' checked' : '') + '>' +
       '<span class="box" aria-hidden="true"></span>' +
-      '<span class="txt">' + t.text + (tag ? '<span class="task-tag">' + tag + '</span>' : '') + '</span>' +
+      '<span class="txt">' + sanitize(t.text) + (tag ? '<span class="task-tag">' + sanitize(tag) + '</span>' : '') + '</span>' +
       '</label>';
   }
 
   function skillHtml(s){
     var chips = '';
-    if (s.when) chips += '<span class="sk-when">' + s.when + '</span>';
+    if (s.when) chips += '<span class="sk-when">' + sanitize(s.when) + '</span>';
     if (s.priority) {
       var pl = String(s.priority).toLowerCase();
       var pcls = pl === 'обязательно' ? ' sk-prio--must' : (pl === 'по желанию' ? ' sk-prio--opt' : '');
-      chips += '<span class="sk-prio' + pcls + '">' + s.priority + '</span>';
+      chips += '<span class="sk-prio' + pcls + '">' + sanitize(s.priority) + '</span>';
     }
-    return '<li class="skill"><div class="skill-head"><span class="skill-name">' + s.name + '</span>' +
-      (s.ru ? '<span class="skill-ru">' + s.ru + '</span>' : '') + chips + '</div>' +
-      '<div class="skill-role">' + s.role + '</div>' +
-      (s.how ? '<div class="skill-how"><span class="skill-how-k">Как:</span> ' + s.how + '</div>' : '') +
-      (s.sup && s.sup.length ? '<div class="tags">' + s.sup.map(function(t){ return '<span class="tag">' + t + '</span>'; }).join('') + '</div>' : '') +
+    return '<li class="skill"><div class="skill-head"><span class="skill-name">' + sanitize(s.name) + '</span>' +
+      (s.ru ? '<span class="skill-ru">' + sanitize(s.ru) + '</span>' : '') + chips + '</div>' +
+      '<div class="skill-role">' + sanitize(s.role) + '</div>' +
+      (s.how ? '<div class="skill-how"><span class="skill-how-k">Как:</span> ' + sanitize(s.how) + '</div>' : '') +
+      (s.sup && s.sup.length ? '<div class="tags">' + s.sup.map(function(t){ return '<span class="tag">' + sanitize(t) + '</span>'; }).join('') + '</div>' : '') +
       '</li>';
   }
 
   function stageBody(st, ctx){
     var h = '';
     if (st.skills && st.skills.length) h += '<h3 class="kicker">Навыки</h3><ul class="skills">' + st.skills.map(skillHtml).join('') + '</ul>';
-    if (st.weapon) h += '<h3 class="kicker">Оружие</h3><p class="weapon-line">' + st.weapon + '</p>';
-    if (st.notes && st.notes.length) h += '<h3 class="kicker">Подсказки</h3><ul class="note-list">' + st.notes.map(function(n){ return '<li>' + n + '</li>'; }).join('') + '</ul>';
+    if (st.weapon) h += '<h3 class="kicker">Оружие</h3><p class="weapon-line">' + sanitize(st.weapon) + '</p>';
+    if (st.notes && st.notes.length) h += '<h3 class="kicker">Подсказки</h3><ul class="note-list">' + st.notes.map(function(n){ return '<li>' + sanitize(n) + '</li>'; }).join('') + '</ul>';
     if (st.GEAR && st.GEAR.length) {
       h += '<h3 class="kicker">Экипировка</h3><ul class="det-list det-gear">' +
         st.GEAR.map(function(g){
-          return '<li class="det-row"><span class="det-key">' + g.slot + '</span><span class="det-text">' + g.text + '</span></li>';
+          return '<li class="det-row"><span class="det-key">' + sanitize(g.slot) + '</span><span class="det-text">' + sanitize(g.text) + '</span></li>';
         }).join('') + '</ul>';
     }
     if (st.STATS && st.STATS.length) {
       h += '<h3 class="kicker">Цели по статам</h3><ul class="det-list det-stats">' +
         st.STATS.map(function(x){
-          return '<li class="det-row"><span class="det-when">' + x.when + '</span><span class="det-text">' + x.text + '</span></li>';
+          return '<li class="det-row"><span class="det-when">' + sanitize(x.when) + '</span><span class="det-text">' + sanitize(x.text) + '</span></li>';
         }).join('') + '</ul>';
     }
     if (st.SHOP && st.SHOP.length) {
       h += '<h3 class="kicker">Что купить</h3><ul class="det-list det-shop">' +
         st.SHOP.map(function(x){
-          return '<li class="det-item"><b class="det-name">' + x.item + '</b><span class="det-text">' + x.text + '</span></li>';
+          return '<li class="det-item"><b class="det-name">' + sanitize(x.item) + '</b><span class="det-text">' + sanitize(x.text) + '</span></li>';
         }).join('') + '</ul>';
     }
     if (st.ENCOUNTERS && st.ENCOUNTERS.length) {
       h += '<h3 class="kicker">Боссы и опасности</h3><ul class="det-list det-encounters">' +
         st.ENCOUNTERS.map(function(x){
-          return '<li class="det-item"><b class="det-name">' + x.name + '</b><span class="det-text">' + x.text + '</span></li>';
+          return '<li class="det-item"><b class="det-name">' + sanitize(x.name) + '</b><span class="det-text">' + sanitize(x.text) + '</span></li>';
         }).join('') + '</ul>';
     }
     if (st.MISTAKES && st.MISTAKES.length) {
       h += '<h3 class="kicker">Частые ошибки</h3><ul class="det-mistakes">' +
-        st.MISTAKES.map(function(x){ return '<li>' + x + '</li>'; }).join('') + '</ul>';
+        st.MISTAKES.map(function(x){ return '<li>' + sanitize(x) + '</li>'; }).join('') + '</ul>';
     }
     var done = st.tasks.filter(function(t){ return !!state.done[t.id]; }).length;
     h += '<h3 class="kicker">Сделать <span class="cnt">' + done + ' / ' + st.tasks.length + '</span></h3>' +
@@ -589,8 +614,8 @@
 
   function renderNow(){
     var st = cur(), ci = idxOf(st);
-    var h = '<div class="sec-head"><h2>Сейчас · ' + st.title + '</h2><span class="meta">' + (st.act ? st.act + ' · ' : '') + st.from + '–' + st.to + ' ур.</span></div>';
-    h += '<p class="lead">' + (st.lead || '') + '</p>';
+    var h = '<div class="sec-head"><h2>Сейчас · ' + sanitize(st.title) + '</h2><span class="meta">' + (st.act ? sanitize(st.act) + ' · ' : '') + st.from + '–' + st.to + ' ур.</span></div>';
+    h += '<p class="lead">' + sanitize(st.lead || '') + '</p>';
     h += stageBody(st, 'now');
 
     var debts = [];
@@ -624,8 +649,8 @@
     if (level === '' || level == null) return '';
     var s = String(level).trim();
     if (!s) return '';
-    if (/^\d/.test(s)) return 'к ' + s + ' ур.';
-    return s;
+    if (/^\d/.test(s)) return 'к ' + sanitize(s) + ' ур.';
+    return sanitize(s);
   }
 
   function renderSide(){
@@ -640,9 +665,9 @@
         '<p class="tp-points-note">1 очко за уровень; квесты кампании дают ещё +2 за квест (до +24) — их можно тратить в основном дереве или в наборах оружия. Поэтому счётчик приблизительный.</p></div>';
       if (TREE_PLAN.length) {
         th += '<ol class="tree-plan">' + TREE_PLAN.map(function(p){
-          return '<li>' + (p.when ? '<span class="tp-when">' + p.when + '</span>' : '') +
-            (p.title ? '<b class="tp-title">' + p.title + '</b>' : '') +
-            (p.text ? '<p class="tp-text">' + p.text + '</p>' : '') + '</li>';
+          return '<li>' + (p.when ? '<span class="tp-when">' + sanitize(p.when) + '</span>' : '') +
+            (p.title ? '<b class="tp-title">' + sanitize(p.title) + '</b>' : '') +
+            (p.text ? '<p class="tp-text">' + sanitize(p.text) + '</p>' : '') + '</li>';
         }).join('') + '</ol>';
       }
       if (TREE.length) {
@@ -654,14 +679,14 @@
           var isNext = !done && n.id === nextId;
           var chip = levelChip(n.level);
           var meta = '';
-          if (n.when) meta += '<span class="when">' + n.when + '</span>';
-          if (n.note) meta += '<span class="tree-note">' + n.note + '</span>';
+          if (n.when) meta += '<span class="when">' + sanitize(n.when) + '</span>';
+          if (n.note) meta += '<span class="tree-note">' + sanitize(n.note) + '</span>';
           if (n.points !== '' && n.points != null) meta += '<span class="tree-pts">≈' + pointsLabel(+n.points) + ' по маршруту</span>';
           th += '<li><label class="task tree-task' + (done ? ' done' : '') + (isNext ? ' next' : '') + '"' + (isNext ? ' data-next="1"' : '') + '>' +
-            '<input type="checkbox" data-task="' + n.id + '" data-ctx="tree"' + (done ? ' checked' : '') + '>' +
+            '<input type="checkbox" data-task="' + esc(n.id) + '" data-ctx="tree"' + (done ? ' checked' : '') + '>' +
             '<span class="box" aria-hidden="true"></span>' +
             '<span class="txt">' +
-              '<span class="tree-line">' + (chip ? '<span class="tree-lvl">' + chip + '</span>' : '') + '<b>' + n.name + '</b>' +
+              '<span class="tree-line">' + (chip ? '<span class="tree-lvl">' + chip + '</span>' : '') + '<b>' + sanitize(n.name) + '</b>' +
                 (isNext ? '<span class="tree-next">следующий</span>' : '') + '</span>' +
               meta +
             '</span>' +
@@ -671,12 +696,16 @@
       }
       if (TREE_AVOID.length) {
         th += '<div class="tree-avoid"><h3 class="kicker">Не бери</h3><ul class="tree-avoid-list">' +
-          TREE_AVOID.map(function(a){ return '<li>' + a + '</li>'; }).join('') + '</ul></div>';
+          TREE_AVOID.map(function(a){ return '<li>' + sanitize(a) + '</li>'; }).join('') + '</ul></div>';
       }
       if (TREE.length || TREE_PLAN.length || TREE_AVOID.length) th += '<p class="side-note">Ориентиры по уровням и очкам — из гайдов (ronarray, ConquestCapped, pathofexile2guide, Ulfhednar) и дерева пассивок 1.0: очки «по маршруту» — минимальная ветка от старта Дуэлянта. Сброс пассивок стоит золота, ошибиться не страшно.</p>';
       if (LINKS.length) {
         th += '<div class="tree-links"><span class="tree-links-title">Полное дерево в планировщике</span>' +
-          LINKS.map(function(l){ return '<a href="' + l.url + '" target="_blank" rel="noopener">' + l.title + '</a>'; }).join('') + '</div>';
+          LINKS.map(function(l){
+            var href = safeUrl(l.url);
+            if (!href) return '';
+            return '<a href="' + href + '" target="_blank" rel="noopener">' + sanitize(l.title) + '</a>';
+          }).join('') + '</div>';
       }
       treePanel.innerHTML = th;
     } else if (treePanel) {
@@ -694,7 +723,7 @@
       var sh = '<div class="sec-head"><h2>Подготовка</h2><span class="meta">' + donePrep.length + ' / ' + PREP.length + '</span></div>' +
         '<div class="meter' + (ready ? ' ok' : '') + '"><i style="width:' + pct + '%"></i></div>' +
         '<p class="swap-status">' + status + '</p>';
-      if (missing.length) sh += '<ul class="missing">' + missing.map(function(m){ return '<li>' + m.label + '</li>'; }).join('') + '</ul>';
+      if (missing.length) sh += '<ul class="missing">' + missing.map(function(m){ return '<li>' + sanitize(m.label) + '</li>'; }).join('') + '</ul>';
       swapPanel.innerHTML = sh;
     } else if (swapPanel) {
       swapPanel.innerHTML = '';
@@ -718,10 +747,10 @@
     STAGES.forEach(function(s){
       var isCur = st && s.id === st.id, isOpen = open.has(s.id);
       var done = s.tasks.filter(function(t){ return !!state.done[t.id]; }).length;
-      h += '<article class="stage' + (isCur ? ' cur' : '') + (isOpen ? ' open' : '') + '" data-stage="' + s.id + '">' +
-        '<button type="button" class="stage-head" data-toggle="' + s.id + '" aria-expanded="' + isOpen + '">' +
+      h += '<article class="stage' + (isCur ? ' cur' : '') + (isOpen ? ' open' : '') + '" data-stage="' + esc(s.id) + '">' +
+        '<button type="button" class="stage-head" data-toggle="' + esc(s.id) + '" aria-expanded="' + isOpen + '">' +
           '<span class="range">' + s.from + '–' + s.to + ' ур.</span>' +
-          '<span class="stage-title"><b>' + s.title + '</b><small>' + (s.act || '') + (isCur ? (s.act ? ' · сейчас' : 'сейчас') : '') + '</small></span>' +
+          '<span class="stage-title"><b>' + sanitize(s.title) + '</b><small>' + sanitize(s.act || '') + (isCur ? (s.act ? ' · сейчас' : 'сейчас') : '') + '</small></span>' +
           '<span class="stage-count">' + done + ' / ' + s.tasks.length + '</span>' +
           '<span class="chev" aria-hidden="true"></span>' +
         '</button>' +
@@ -811,8 +840,8 @@
     var ctx = cb.getAttribute('data-ctx');
     toggleTask(id);
     requestAnimationFrame(function(){
-      var el = document.querySelector('input[data-task="' + id + '"][data-ctx="' + ctx + '"]') ||
-               document.querySelector('input[data-task="' + id + '"]');
+      var el = document.querySelector('input[data-task="' + cssAttr(id) + '"][data-ctx="' + cssAttr(ctx) + '"]') ||
+               document.querySelector('input[data-task="' + cssAttr(id) + '"]');
       if (el) el.focus({ preventScroll: true });
     });
   });
@@ -849,6 +878,8 @@
     removeBuild: removeBuild,
     exportBuild: exportBuild,
     validateBuild: normalizeBuild,
+    escapeHtml: esc,
+    sanitizeHtml: sanitize,
     on: on,
     off: off
   };
