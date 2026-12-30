@@ -449,3 +449,48 @@ input:focus-visible{outline:2px solid var(--ember); outline-offset:2px}
   .brand h1{font-size:27px}
   .sigil3d{width:74px; height:74px; margin:-6px -6px -4px -2px}
 }
+
+/* ---------- подробности этапа: чипы навыков и блоки «Экипировка / Статы / Купить / Боссы / Ошибки» ---------- */
+.skill-head{display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 7px}
+.skill-head .skill-name{margin-right:0}
+.sk-when{
+  display:inline-block; max-width:100%; padding:0 6px; border:1px solid rgba(217,178,106,.55);
+  border-radius:2px; background:#17110d; color:var(--brass);
+  font:500 11px/1.65 var(--f-body); overflow-wrap:anywhere;
+}
+.sk-prio{
+  display:inline-block; max-width:100%; padding:0 6px; border:1px solid var(--line);
+  border-radius:2px; background:#14100d; color:var(--mute);
+  font:600 10.5px/1.75 var(--f-body); letter-spacing:.02em; white-space:nowrap;
+}
+.sk-prio--must{
+  border-color:rgba(255,138,61,.6); background:rgba(255,138,61,.1); color:#ffd2b0;
+  box-shadow:0 0 12px -6px rgba(255,138,61,.65);
+}
+.sk-prio--opt{color:var(--mute); border-color:var(--line); background:#14100d}
+.skill-how{margin-top:4px; color:var(--ink-dim); font-size:13.5px; line-height:1.45; overflow-wrap:anywhere}
+.skill-how-k{color:var(--brass); font-weight:600}
+
+.det-list{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px}
+.det-row,.det-item{min-width:0; color:var(--ink-dim); font-size:14px; line-height:1.48; overflow-wrap:anywhere}
+.det-gear .det-row{display:grid; grid-template-columns:110px minmax(0,1fr); gap:2px 12px; align-items:baseline}
+.det-key{color:var(--brass); font-weight:600; font-size:13px; line-height:1.5; overflow-wrap:anywhere}
+.det-stats .det-row{display:flex; flex-wrap:wrap; align-items:baseline; gap:3px 8px}
+.det-when{
+  flex:none; display:inline-block; max-width:100%; padding:1px 7px; border-radius:2px;
+  background:var(--brass); color:#1a0f08; font:400 11.5px/1.45 var(--f-display); overflow-wrap:anywhere;
+}
+.det-stats .det-text{flex:1 1 180px; min-width:0}
+.det-item{padding-left:12px; border-left:2px solid var(--line-2)}
+.det-shop .det-item{border-left-color:var(--brass)}
+.det-encounters .det-item{border-left-color:var(--blood)}
+.det-name{color:var(--ink); font-weight:600; margin-right:6px}
+.det-text{color:var(--ink-dim)}
+.det-item .det-text{display:inline}
+.det-mistakes{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px}
+.det-mistakes li{position:relative; padding-left:15px; color:var(--ink-dim); font-size:14px; line-height:1.48; overflow-wrap:anywhere}
+.det-mistakes li::before{content:""; position:absolute; left:1px; top:.58em; width:5px; height:5px; background:var(--blood); transform:rotate(45deg)}
+@media (max-width:420px){
+  .det-gear .det-row{grid-template-columns:minmax(0,96px) minmax(0,1fr); gap:2px 10px}
+  .sk-prio{white-space:normal}
+}

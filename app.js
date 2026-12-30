@@ -16,6 +16,33 @@
   var isObj = function(o){ return !!o && typeof o === 'object' && !Array.isArray(o); };
   var clone = function(o){ return JSON.parse(JSON.stringify(o)); };
 
+  /* Мягкая нормализация новых полей этапа: пустые и битые элементы пропускаем. */
+  function normPairs(list, keyField, textField){
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function(item){
+      if (!isObj(item)) return;
+      var a = typeof item[keyField] === 'string' ? item[keyField].trim() : '';
+      var b = typeof item[textField] === 'string' ? item[textField].trim() : '';
+      if (!a || !b) return;
+      var o = {};
+      o[keyField] = a;
+      o[textField] = b;
+      out.push(o);
+    });
+    return out;
+  }
+  function normStrings(list){
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function(x){
+      if (typeof x !== 'string') return;
+      var s = x.trim();
+      if (s) out.push(s);
+    });
+    return out;
+  }
+
   /* ---------- events ---------- */
   var listeners = {};
   function on(evt, fn){ (listeners[evt] = listeners[evt] || []).push(fn); }
@@ -72,10 +99,19 @@
       if (Array.isArray(s.skills)) {
         s.skills.forEach(function(sk){
           if (!isObj(sk) || typeof sk.name !== 'string' || !sk.name.trim()) return;
+          var skWhen = typeof sk.when === 'string' ? sk.when.trim() : '';
+          var skPrio = typeof sk.priority === 'string' ? sk.priority.trim() : '';
+          var skPrioLow = skPrio.toLowerCase();
+          if (skPrioLow === 'обязательно') skPrio = 'обязательно';
+          else if (skPrioLow === 'по желанию') skPrio = 'по желанию';
+          var skHow = typeof sk.how === 'string' ? sk.how.trim() : '';
           skills.push({
             name: sk.name.trim(),
             ru: typeof sk.ru === 'string' ? sk.ru : '',
             role: typeof sk.role === 'string' ? sk.role : '',
+            when: skWhen,
+            priority: skPrio,
+            how: skHow,
             sup: Array.isArray(sk.sup) ? sk.sup.filter(function(x){ return typeof x === 'string'; }) : []
           });
         });
@@ -89,6 +125,11 @@
         skills: skills,
         weapon: typeof s.weapon === 'string' ? s.weapon : '',
         notes: Array.isArray(s.notes) ? s.notes.filter(function(x){ return typeof x === 'string'; }) : [],
+        GEAR: normPairs(s.GEAR, 'slot', 'text'),
+        STATS: normPairs(s.STATS, 'when', 'text'),
+        SHOP: normPairs(s.SHOP, 'item', 'text'),
+        ENCOUNTERS: normPairs(s.ENCOUNTERS, 'name', 'text'),
+        MISTAKES: normStrings(s.MISTAKES),
         tasks: tasks
       });
     }
@@ -461,9 +502,17 @@
   }
 
   function skillHtml(s){
-    return '<li class="skill"><div><span class="skill-name">' + s.name + '</span>' +
-      (s.ru ? '<span class="skill-ru">' + s.ru + '</span>' : '') + '</div>' +
+    var chips = '';
+    if (s.when) chips += '<span class="sk-when">' + s.when + '</span>';
+    if (s.priority) {
+      var pl = String(s.priority).toLowerCase();
+      var pcls = pl === 'обязательно' ? ' sk-prio--must' : (pl === 'по желанию' ? ' sk-prio--opt' : '');
+      chips += '<span class="sk-prio' + pcls + '">' + s.priority + '</span>';
+    }
+    return '<li class="skill"><div class="skill-head"><span class="skill-name">' + s.name + '</span>' +
+      (s.ru ? '<span class="skill-ru">' + s.ru + '</span>' : '') + chips + '</div>' +
       '<div class="skill-role">' + s.role + '</div>' +
+      (s.how ? '<div class="skill-how"><span class="skill-how-k">Как:</span> ' + s.how + '</div>' : '') +
       (s.sup && s.sup.length ? '<div class="tags">' + s.sup.map(function(t){ return '<span class="tag">' + t + '</span>'; }).join('') + '</div>' : '') +
       '</li>';
   }
@@ -473,6 +522,34 @@
     if (st.skills && st.skills.length) h += '<h3 class="kicker">Навыки</h3><ul class="skills">' + st.skills.map(skillHtml).join('') + '</ul>';
     if (st.weapon) h += '<h3 class="kicker">Оружие</h3><p class="weapon-line">' + st.weapon + '</p>';
     if (st.notes && st.notes.length) h += '<h3 class="kicker">Подсказки</h3><ul class="note-list">' + st.notes.map(function(n){ return '<li>' + n + '</li>'; }).join('') + '</ul>';
+    if (st.GEAR && st.GEAR.length) {
+      h += '<h3 class="kicker">Экипировка</h3><ul class="det-list det-gear">' +
+        st.GEAR.map(function(g){
+          return '<li class="det-row"><span class="det-key">' + g.slot + '</span><span class="det-text">' + g.text + '</span></li>';
+        }).join('') + '</ul>';
+    }
+    if (st.STATS && st.STATS.length) {
+      h += '<h3 class="kicker">Цели по статам</h3><ul class="det-list det-stats">' +
+        st.STATS.map(function(x){
+          return '<li class="det-row"><span class="det-when">' + x.when + '</span><span class="det-text">' + x.text + '</span></li>';
+        }).join('') + '</ul>';
+    }
+    if (st.SHOP && st.SHOP.length) {
+      h += '<h3 class="kicker">Что купить</h3><ul class="det-list det-shop">' +
+        st.SHOP.map(function(x){
+          return '<li class="det-item"><b class="det-name">' + x.item + '</b><span class="det-text">' + x.text + '</span></li>';
+        }).join('') + '</ul>';
+    }
+    if (st.ENCOUNTERS && st.ENCOUNTERS.length) {
+      h += '<h3 class="kicker">Боссы и опасности</h3><ul class="det-list det-encounters">' +
+        st.ENCOUNTERS.map(function(x){
+          return '<li class="det-item"><b class="det-name">' + x.name + '</b><span class="det-text">' + x.text + '</span></li>';
+        }).join('') + '</ul>';
+    }
+    if (st.MISTAKES && st.MISTAKES.length) {
+      h += '<h3 class="kicker">Частые ошибки</h3><ul class="det-mistakes">' +
+        st.MISTAKES.map(function(x){ return '<li>' + x + '</li>'; }).join('') + '</ul>';
+    }
     var done = st.tasks.filter(function(t){ return !!state.done[t.id]; }).length;
     h += '<h3 class="kicker">Сделать <span class="cnt">' + done + ' / ' + st.tasks.length + '</span></h3>' +
       '<div class="tasks">' + st.tasks.map(function(t){ return taskHtml(t, ctx); }).join('') + '</div>';

@@ -35,10 +35,12 @@
 
 Кнопка **«Сменить / подключить билд»** → «Скачать шаблон» или «Скачать в файл» у встроенного билда, поправить под себя и подключить обратно («Из файла», «Вставить текст» или перетащить файл). Формат — JSON:
 
+Подробное описание формата и советы — [`docs/build-format.md`](docs/build-format.md).
+
 | Поле | Что это |
 |---|---|
 | `title`, `short`, `subtitle`, `character`, `id` | название и подписи; `id` — латиница/цифры/дефис |
-| `STAGES` | этапы: `from`–`to` (уровни 1–100), `title`, `act`, `lead`, `skills[{name, ru, role, sup[]}]`, `weapon`, `notes[]`, `tasks[{id, text}]` |
+| `STAGES` | этапы: `from`–`to` (уровни 1–100), `title`, `act`, `lead`, `skills[{name, ru, role, sup[], when, priority, how}]`, `weapon`, `notes[]`, подробные поля — `gear[{slot, text}]` (экипировка), `stats[{when, text}]` (цели по статам), `shop[{item, text}]` (покупки), `encounters[{name, text}]` (боссы/опасности), `mistakes[]` (частые ошибки), `tasks[{id, text}]` |
 | `TREE` | ключевые узлы: `name`, `when`, `level`, `points`, `note` |
 | `TREE_PLAN` / `TREE_AVOID` | маршрут по уровням (`when`, `title`, `text`) и список «не бери» |
 | `PREP` | чек-лист подготовки (`id` = id задачи, `label`) |
@@ -72,6 +74,7 @@ server.py                  — локальный сервер: статика, 
 auto_level.py              — определение акта/зоны/уровня из Client.txt
 auto_config.example.json   — пример настроек автоуровня
 docs/screenshot.png        — скриншот для README
+docs/build-format.md       — описание формата билда, примеры и советы
 Запуск.bat                 — запуск сервера и открытие страницы
 ```
 
