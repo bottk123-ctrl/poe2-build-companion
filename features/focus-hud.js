@@ -166,6 +166,7 @@
     { key: 'step',     label: 'Шаг',        ids: ['ns-card'] },
     { key: 'cheat',    label: 'Шпаргалка',  ids: ['ch-card'] },
     { key: 'now',      label: 'Сейчас',     ids: ['now'] },
+    { key: 'gems',     label: 'Камни',      ids: ['skills-guide'], titles: ['Гайд: умения и поддержки'], open: true },
     { key: 'tree',     label: 'Дерево',     sels: ['.tv-panel', '#tree'] },
     { key: 'craft',    label: 'Крафт',      ids: ['craft-helper'], titles: ['Помощник в крафте'] },
     { key: 'tips',     label: 'Полезное',   ids: ['tips-panel'],   titles: ['Полезное'] },
@@ -268,6 +269,10 @@
     lockTarget = target;
     lockUntil = Date.now() + 2500;
     setActive(def.key);
+    if (def.open && target.querySelector){
+      var d = target.querySelector('details');
+      if (d && !d.open) d.open = true;
+    }
     scrollToEl(target);
   }
 
