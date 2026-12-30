@@ -42,6 +42,25 @@
     });
     return out;
   }
+  /* Фарм в эндгейме: [{title, tag, text, needs}], title и text обязательны. */
+  function normFarming(list){
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function(item){
+      if (!isObj(item)) return;
+      var title = typeof item.title === 'string' ? item.title.trim() : '';
+      var text = typeof item.text === 'string' ? item.text.trim() : '';
+      if (!title || !text) return;
+      out.push({
+        title: title,
+        tag: typeof item.tag === 'string' ? item.tag.trim() : '',
+        text: text,
+        needs: typeof item.needs === 'string' ? item.needs.trim() : ''
+      });
+    });
+    if (out.length > 12) out = out.slice(0, 12);
+    return out;
+  }
 
   /* ---------- events ---------- */
   var listeners = {};
@@ -218,6 +237,7 @@
       });
       milestones.sort(function(a, b){ return a.threshold - b.threshold; });
     }
+    var farming = normFarming(raw.FARMING);
 
     var id = typeof raw.id === 'string' && SLUG_RE.test(raw.id.trim()) ? raw.id.trim().toLowerCase() : '';
     if (!id) id = slugify(title) || ('build-' + Date.now().toString(36));
@@ -230,7 +250,7 @@
         short: typeof raw.short === 'string' && raw.short.trim() ? raw.short.trim() : title,
         subtitle: typeof raw.subtitle === 'string' ? raw.subtitle : '',
         character: typeof raw.character === 'string' ? raw.character : '',
-        STAGES: stages, TREE: tree, TREE_PLAN: treePlan, TREE_AVOID: treeAvoid, LINKS: links, PREP: prep, ROTATIONS: rotations, MILESTONES: milestones
+        STAGES: stages, TREE: tree, TREE_PLAN: treePlan, TREE_AVOID: treeAvoid, LINKS: links, PREP: prep, ROTATIONS: rotations, MILESTONES: milestones, FARMING: farming
       }
     };
   }
@@ -270,15 +290,15 @@
 
   /* ---------- active build ---------- */
   var active = null;
-  var STAGES = [], TREE = [], TREE_PLAN = [], TREE_AVOID = [], LINKS = [], PREP = [], MILESTONES = [], ROTATIONS = {};
+  var STAGES = [], TREE = [], TREE_PLAN = [], TREE_AVOID = [], LINKS = [], PREP = [], MILESTONES = [], ROTATIONS = {}, FARMING = [];
   function applyActive(build){
     active = build;
     var d = build;
     STAGES = d.STAGES || []; TREE = d.TREE || []; TREE_PLAN = d.TREE_PLAN || []; TREE_AVOID = d.TREE_AVOID || []; LINKS = d.LINKS || [];
     PREP = d.PREP || [];
-    MILESTONES = d.MILESTONES || []; ROTATIONS = d.ROTATIONS || {};
+    MILESTONES = d.MILESTONES || []; ROTATIONS = d.ROTATIONS || {}; FARMING = d.FARMING || [];
     window.BUILD_DATA = {
-      STAGES: STAGES, TREE: TREE, TREE_PLAN: TREE_PLAN, TREE_AVOID: TREE_AVOID, LINKS: LINKS, PREP: PREP, MILESTONES: MILESTONES, ROTATIONS: ROTATIONS,
+      STAGES: STAGES, TREE: TREE, TREE_PLAN: TREE_PLAN, TREE_AVOID: TREE_AVOID, LINKS: LINKS, PREP: PREP, MILESTONES: MILESTONES, ROTATIONS: ROTATIONS, FARMING: FARMING,
       id: d.id, title: d.title, short: d.short, subtitle: d.subtitle, character: d.character
     };
     window.BUILD_ROTATIONS = ROTATIONS;
@@ -465,7 +485,7 @@
       format: 'poe2-build-tracker', version: 1,
       id: b.id, title: b.title, short: b.short, subtitle: b.subtitle, character: b.character,
       STAGES: b.STAGES, TREE: b.TREE, TREE_PLAN: b.TREE_PLAN || [], TREE_AVOID: b.TREE_AVOID || [], LINKS: b.LINKS || [],
-      PREP: b.PREP, ROTATIONS: b.ROTATIONS, MILESTONES: b.MILESTONES
+      PREP: b.PREP, ROTATIONS: b.ROTATIONS, MILESTONES: b.MILESTONES, FARMING: b.FARMING || []
     };
   }
 
@@ -804,7 +824,7 @@
   window.BuildApp = {
     version: 2,
     /* данные активного билда */
-    getData: function(){ return { STAGES: STAGES, TREE: TREE, TREE_PLAN: TREE_PLAN, TREE_AVOID: TREE_AVOID, LINKS: LINKS, PREP: PREP, MILESTONES: MILESTONES, ROTATIONS: ROTATIONS, id: active.id, title: active.title, short: active.short, subtitle: active.subtitle, character: active.character }; },
+    getData: function(){ return { STAGES: STAGES, TREE: TREE, TREE_PLAN: TREE_PLAN, TREE_AVOID: TREE_AVOID, LINKS: LINKS, PREP: PREP, MILESTONES: MILESTONES, ROTATIONS: ROTATIONS, FARMING: FARMING, id: active.id, title: active.title, short: active.short, subtitle: active.subtitle, character: active.character }; },
     getRotations: function(){ return ROTATIONS; },
     /* состояние активного билда */
     getState: function(){ return { level: state.level, done: Object.assign({}, state.done), notes: state.notes }; },
