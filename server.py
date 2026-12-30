@@ -11,6 +11,7 @@
   POST   /api/custom-builds      — добавить/обновить билд (upsert по id)
   DELETE /api/custom-builds?id=… — удалить билд по id
   GET    /api/auto[?account=...] — авто-определение уровня через auto_level.py (если рядом)
+  GET    /api/session            — лента сессии из лога игры (auto_level.session_stats)
   GET    /api/backups            — список автобэкапов state.json из backups/
   POST   /api/backups/restore    — восстановить state.json из копии {"name": "state-….json"}
 Если порт уже занят — тихо выходит с кодом 0 (значит сервер уже запущен).
@@ -418,29 +419,66 @@ def delete_custom_build(bid):
 
 # --------------------------------------------------------------------------- auto
 
+def _load_auto_module():
+    """Загрузить/перезагрузить auto_level.py рядом (по mtime файла)."""
+    global _auto_mod, _auto_mtime
+    with _auto_lock:
+        mtime = os.path.getmtime(AUTO_PATH)
+        if _auto_mod is None or _auto_mtime != mtime:
+            if ROOT not in sys.path:
+                sys.path.insert(0, ROOT)
+            importlib.invalidate_caches()
+            if _auto_mod is not None:
+                _auto_mod = importlib.reload(_auto_mod)
+            else:
+                _auto_mod = importlib.import_module("auto_level")
+            _auto_mtime = mtime
+        return _auto_mod
+
+
 def auto_detect(account):
     """Вызвать auto_level.detect(account) из файла рядом; любые ошибки → {"ok": false}."""
     if not os.path.isfile(AUTO_PATH):
         return {"ok": False, "error": "auto_level.py не найден"}
     try:
-        global _auto_mod, _auto_mtime
-        with _auto_lock:
-            mtime = os.path.getmtime(AUTO_PATH)
-            if _auto_mod is None or _auto_mtime != mtime:
-                if ROOT not in sys.path:
-                    sys.path.insert(0, ROOT)
-                importlib.invalidate_caches()
-                if _auto_mod is not None:
-                    _auto_mod = importlib.reload(_auto_mod)
-                else:
-                    _auto_mod = importlib.import_module("auto_level")
-                _auto_mtime = mtime
-            mod = _auto_mod
+        mod = _load_auto_module()
         result = mod.detect(account or None)
         json.dumps(result, ensure_ascii=False)  # проверка сериализуемости
         return result
     except Exception as exc:  # noqa: BLE001 — по контракту любая ошибка → ok:false
         return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+def _session_fail(message):
+    return {
+        "ok": False,
+        "error": message,
+        "today_minutes": 0,
+        "total_minutes": 0,
+        "last_events": [],
+        "top_zones": [],
+        "zones_today": [],
+        "level_ups": [],
+        "zone": None,
+        "act": None,
+        "character": None,
+    }
+
+
+def auto_session():
+    """Вызвать auto_level.session_stats() из файла рядом; любые ошибки → {"ok": false}."""
+    if not os.path.isfile(AUTO_PATH):
+        return _session_fail("auto_level.py не найден")
+    try:
+        mod = _load_auto_module()
+        fn = getattr(mod, "session_stats", None)
+        if not callable(fn):
+            return _session_fail("auto_level.py не умеет session_stats (перезапусти сервер)")
+        result = fn()
+        json.dumps(result, ensure_ascii=False)  # проверка сериализуемости
+        return result
+    except Exception as exc:  # noqa: BLE001 — по контракту любая ошибка → ok:false
+        return _session_fail(f"{type(exc).__name__}: {exc}")
 
 
 # --------------------------------------------------------------------------- http
@@ -547,6 +585,9 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(parsed.query)
             account = (qs.get("account") or [None])[0] or None
             self._send_json(200, auto_detect(account))
+            return
+        if path == "/api/session":
+            self._send_json(200, auto_session())
             return
         if path.startswith("/api/"):
             self._send_json(404, {"ok": False, "error": "не найдено"})

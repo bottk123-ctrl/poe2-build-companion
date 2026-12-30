@@ -2,9 +2,10 @@
 # ruff: noqa: BLE001, S110 — по контракту detect() и чтение лога/сети никогда не бросают исключений
 """auto_level.py — автоуровень для трекера «Дуэлянт — журнал прокачки» (Path of Exile 2, 1.0).
 
-Публичная функция
+Публичные функции
 -----------------
 detect(account=None, client_log=None, use_config=True, api_timeout=3.0) -> dict
+session_stats(client_log=None, use_config=True) -> dict   # лента сессии из хвоста лога
 
 Возвращает JSON-сериализуемый словарь и НИКОГДА не бросает исключений:
 
@@ -41,7 +42,7 @@ detect(account=None, client_log=None, use_config=True, api_timeout=3.0) -> dict
 поля ``account`` (ник на pathofexile.com) и ``client_log`` (путь к Client.txt).
 Параметр ``account`` важнее конфига.
 
-Запуск вручную:  python auto_level.py [account] [--log PATH] [--no-config]
+Запуск вручную:  python auto_level.py [account] [--log PATH] [--no-config] [--session]
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -527,6 +529,349 @@ def read_log(log_path: str | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Лента сессии из лога (session_stats)
+# ---------------------------------------------------------------------------
+
+# хвост лога, который разбираем для ленты сессии (~1 МБ ≈ несколько часов игры)
+SESSION_TAIL_BYTES = 1024 * 1024
+# Эвристика «времени в игре»: каждая пара соседних строк лога с таймстемпами
+# в хвосте даёт отрезок времени. Разрыв больше SESSION_MAX_GAP_SEC (30 мин) —
+# это пауза / выход из игры, такой отрезок пропускается целиком. Отрезок
+# длиннее SESSION_CAP_SEC (15 мин) засчитывается максимум как 15 минут.
+# Отрезок, пересёкший полночь, делится пропорционально между днями.
+SESSION_MAX_GAP_SEC = 30 * 60
+SESSION_CAP_SEC = 15 * 60
+SESSION_EVENTS_LIMIT = 15
+SESSION_ZONES_LIMIT = 5
+SESSION_LEVELUPS_LIMIT = 20
+
+_RE_LOG_TS = re.compile(r"^(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2}) ")
+_RE_DEATH_RU = re.compile(
+    r"^:?\s*(\S+)\s+(?:был[а]?\s+повержен[а]?|погиб[ла]?)\.?\s*$"
+)
+_RE_DEATH_EN = re.compile(
+    r"^:?\s*(\S+)\s+(?:has been slain|was slain|has died)\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _session_empty(error: str | None = None) -> dict:
+    return {
+        "ok": False,
+        "error": error,
+        "today_minutes": 0,
+        "total_minutes": 0,
+        "today": date.today().isoformat(),
+        "last_events": [],
+        "top_zones": [],
+        "zones_today": [],
+        "level_ups": [],
+        "zone": None,
+        "act": None,
+        "character": None,
+    }
+
+
+def _session_log_path(client_log, use_config):
+    """Путь к Client.txt: аргумент → auto_config.json → типовые пути.
+
+    Возвращает (Path, None) или (None, понятная русская причина).
+    """
+    log_arg = client_log
+    if not log_arg and use_config:
+        cfg = load_config()
+        raw_log = cfg.get("client_log")
+        if raw_log:
+            try:
+                lp = Path(str(raw_log)).expanduser()
+                if not lp.is_absolute():
+                    lp = BASE_DIR / lp
+                log_arg = str(lp)
+            except Exception:
+                log_arg = None
+    if log_arg:
+        try:
+            path = Path(str(log_arg)).expanduser()
+        except Exception:
+            path = None
+        if path is None or not path.is_file():
+            return None, (
+                f"Файл лога не найден: {log_arg}. "
+                "Проверь путь в auto_config.json → client_log."
+            )
+        return path, None
+    for cand in _candidate_log_paths():
+        try:
+            if cand.is_file():
+                return cand, None
+        except OSError:
+            continue
+    return None, (
+        "Лог игры Path of Exile 2 (Client.txt) не найден в папках Steam и "
+        "Grinding Gear Games на дисках C–F. Если игра установлена в другое место — "
+        'укажи путь к Client.txt в auto_config.json в поле "client_log".'
+    )
+
+
+def _split_by_days(start_ts: float, end_ts: float) -> list[tuple[date, float]]:
+    """Разбить отрезок [start_ts, end_ts] по локальным полуночам → [(дата, секунды)]."""
+    out: list[tuple[date, float]] = []
+    cur = start_ts
+    while cur < end_ts:
+        d = datetime.fromtimestamp(cur)
+        nxt_day = d.date() + timedelta(days=1)
+        next_mid = datetime(nxt_day.year, nxt_day.month, nxt_day.day).timestamp()
+        end = min(next_mid, end_ts)
+        if end <= cur:  # защита от странных часовых поясов/перевода часов
+            end = end_ts
+        out.append((d.date(), end - cur))
+        cur = end
+    return out
+
+
+def session_stats(client_log: str | None = None, use_config: bool = True) -> dict:
+    """Статистика игры по хвосту Client.txt. Никогда не бросает исключений.
+
+    Возвращает JSON-сериализуемый словарь:
+
+        {
+          "ok": bool, "error": str | None,
+          "today_minutes": int,      # минут в игре сегодня (локальная дата системы)
+          "total_minutes": int,      # минут в игре за весь разобранный хвост лога
+          "today": "YYYY-MM-DD",
+          "last_events": [           # новые сверху, до 15
+            {"ts": int, "time": "ЧЧ:ММ", "kind": "zone"|"level"|"death"|"other",
+             "text": str, ...}
+          ],
+          "top_zones": [             # до 5 зон за весь хвост, по убыванию времени
+            {"zone": str, "act": str | None, "minutes": int, "seconds": int}
+          ],
+          "zones_today": [... то же самое, но только за сегодня ...],
+          "level_ups": [             # новые сверху, до 20
+            {"ts": int, "time": "ЧЧ:ММ", "level": int, "text": "Уровень N"}
+          ],
+          "zone": str | None,        # последняя зона из лога
+          "act": str | None,
+          "character": str | None,   # имя из последнего левел-апа
+        }
+
+    Что парсится (русский и английский Client.txt PoE 2 1.0, хвост ~1 МБ):
+      - вход в зону: ``[SCENE] Set Source [<Зона>]`` (основной сигнал, служебные
+        ``(null)`` / ``(unknown)`` / заставки «Акт N» пропускаются),
+        ``[LOADING SCREEN] (<Зона>) Duration``, ``You have entered <Зона>.`` /
+        ``Вы вошли в <Зона>.``;
+      - левел-ап: ``: Name (Class) достигает N уровня`` / ``... is now level N``;
+      - смерть: ``: Name был повержен.`` / ``: Name has been slain.``;
+      - строки чата (``] #`` и ``] $``) и строки без таймстемпа не учитываются.
+
+    Эвристика времени в игре: идём по строкам с таймстемпом ``YYYY/MM/DD HH:MM:SS``
+    по порядку; каждая пара соседних строк даёт отрезок. Если разрыв больше
+    SESSION_MAX_GAP_SEC (30 мин) — считаем, что игра закрыта/пауза, отрезок не
+    идёт в зачёт. Иначе в зачёт идёт min(разрыв, SESSION_CAP_SEC = 15 мин).
+    Время отрезка относится к зоне, активной до текущей строки; отрезок через
+    полночь делится между днями пропорционально. «Сегодня» — локальная дата
+    системы (date.today()); если лог старее, today_minutes будет 0.
+    """
+    out = _session_empty()
+    try:
+        path, err = _session_log_path(client_log, use_config)
+        if path is None:
+            out["error"] = err or "Лог игры не найден."
+            return out
+        try:
+            size = path.stat().st_size
+            text = _tail_text(path, min(size, SESSION_TAIL_BYTES), size)
+        except OSError as exc:
+            out["error"] = f"Не удалось прочитать лог игры: {exc}"
+            return out
+
+        today = date.today()
+        prev_ts: float | None = None
+        current_key: str | None = None
+        last_event_key: str | None = None
+        last_zone_name: str | None = None
+        character: str | None = None
+        total_sec = 0.0
+        today_sec = 0.0
+        zones: dict[str, dict] = {}
+        events: list[dict] = []
+        level_ups: list[dict] = []
+
+        for line in text.splitlines():
+            m_ts = _RE_LOG_TS.match(line)
+            if not m_ts:
+                continue
+            try:
+                y, mo, d, hh, mm, ss = (int(x) for x in m_ts.groups())
+                ts = datetime(y, mo, d, hh, mm, ss).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+
+            # 1) время между прошлой строкой и этой — в активную до этого зону
+            if prev_ts is not None and ts > prev_ts:
+                gap = ts - prev_ts
+                if gap <= SESSION_MAX_GAP_SEC:
+                    counted = gap if gap <= SESSION_CAP_SEC else float(SESSION_CAP_SEC)
+                    total_sec += counted
+                    if current_key is not None:
+                        zones[current_key]["seconds"] += counted
+                    for day, part in _split_by_days(prev_ts, ts):
+                        if day != today:
+                            continue
+                        share = counted * (part / gap)
+                        today_sec += share
+                        if current_key is not None:
+                            zones[current_key]["today"] += share
+            prev_ts = ts
+
+            # строки чата не считаем сигналами ленты
+            if "] #" in line or "] $" in line:
+                continue
+            time_str = f"{hh:02d}:{mm:02d}"
+
+            # 2) вход в зону
+            zone_name: str | None = None
+            if "[SCENE] Set Source [" in line:
+                m_z = _RE_SCENE.search(line)
+                if m_z:
+                    zone_name = m_z.group(1).strip()
+            elif "[LOADING SCREEN]" in line:
+                m_z = _RE_LOADING.search(line)
+                if m_z:
+                    zone_name = m_z.group(1).strip()
+            elif ("entered" in line) or ("вошли" in line):
+                m_z = _RE_ENTERED.search(line)
+                if m_z:
+                    zone_name = m_z.group(1).strip().rstrip(".")
+            if zone_name and _is_placeholder(zone_name):
+                zone_name = None
+            if zone_name:
+                key = _norm(zone_name)
+                if key:
+                    if key != current_key:
+                        current_key = key
+                        if key not in zones:
+                            zones[key] = {
+                                "zone": zone_name,
+                                "seconds": 0.0,
+                                "today": 0.0,
+                            }
+                        last_zone_name = zones[key]["zone"]
+                    if key != last_event_key:
+                        last_event_key = key
+                        act = resolve_act(zone_name)
+                        text_ev = f"{act} · {zone_name}" if act else zone_name
+                        events.append(
+                            {
+                                "ts": int(ts),
+                                "time": time_str,
+                                "kind": "zone",
+                                "text": text_ev,
+                                "zone": zone_name,
+                                "act": act,
+                            }
+                        )
+                    continue
+
+            # 3) левел-ап и смерть — системные строки после "] "
+            if "] " not in line:
+                continue
+            msg = line.split("] ", 1)[1].strip()
+            if not msg:
+                continue
+
+            if "(" in msg and ")" in msg:
+                m_lvl = _RE_LEVEL_RU.match(msg) or _RE_LEVEL_EN.match(msg)
+                if m_lvl:
+                    try:
+                        lvl = int(m_lvl.group(3))
+                    except ValueError:
+                        lvl = 0
+                    if 1 <= lvl <= 100:
+                        character = m_lvl.group(1)
+                        text_lvl = f"Уровень {lvl}"
+                        events.append(
+                            {
+                                "ts": int(ts),
+                                "time": time_str,
+                                "kind": "level",
+                                "text": text_lvl,
+                                "level": lvl,
+                            }
+                        )
+                        level_ups.append(
+                            {
+                                "ts": int(ts),
+                                "time": time_str,
+                                "level": lvl,
+                                "text": text_lvl,
+                            }
+                        )
+                    continue
+
+            m_death = _RE_DEATH_RU.match(msg) or _RE_DEATH_EN.match(msg)
+            if m_death:
+                who = m_death.group(1).strip()
+                events.append(
+                    {
+                        "ts": int(ts),
+                        "time": time_str,
+                        "kind": "death",
+                        "text": f"Погиб: {who}",
+                        "character": who,
+                    }
+                )
+
+        if prev_ts is None:
+            out["error"] = (
+                f"В логе игры ({path}) нет строк с датой и временем — "
+                "похоже, файл пуст или ещё не заполнен."
+            )
+            return out
+
+        def zone_list(source: dict[str, dict], field: str) -> list[dict]:
+            rows = []
+            for z in source.values():
+                secs = z[field]
+                if secs <= 0:
+                    continue
+                minutes = round(secs / 60.0)
+                rows.append(
+                    (
+                        secs,
+                        {
+                            "zone": z["zone"],
+                            "act": resolve_act(z["zone"]),
+                            "minutes": minutes,
+                            "seconds": round(secs),
+                        },
+                    )
+                )
+            rows.sort(key=lambda item: (-item[0], item[1]["zone"]))
+            return [item[1] for item in rows[:SESSION_ZONES_LIMIT]]
+
+        out.update(
+            {
+                "ok": True,
+                "error": None,
+                "today_minutes": round(today_sec / 60.0),
+                "total_minutes": round(total_sec / 60.0),
+                "today": today.isoformat(),
+                "last_events": events[-SESSION_EVENTS_LIMIT:][::-1],
+                "top_zones": zone_list(zones, "seconds"),
+                "zones_today": zone_list(zones, "today"),
+                "level_ups": level_ups[-SESSION_LEVELUPS_LIMIT:][::-1],
+                "zone": last_zone_name,
+                "act": resolve_act(last_zone_name),
+                "character": character,
+            }
+        )
+        return out
+    except Exception as exc:  # последняя линия обороны — наружу не летит
+        return _session_empty(f"Внутренняя ошибка статистики сессии: {exc}")
+
+
+# ---------------------------------------------------------------------------
 # Профиль pathofexile.com
 # ---------------------------------------------------------------------------
 
@@ -827,6 +1172,10 @@ def main(argv: list[str] | None = None) -> int:
         if account is None and not a.startswith("--"):
             account = a
         i += 1
+    if "--session" in args:
+        data = session_stats(client_log=client_log, use_config=use_config)
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
     data = detect(account=account, client_log=client_log, use_config=use_config)
     print(json.dumps(data, ensure_ascii=False, indent=2))
     return 0
