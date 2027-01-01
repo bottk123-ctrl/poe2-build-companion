@@ -167,6 +167,7 @@
     { key: 'cheat',    label: 'Шпаргалка',  ids: ['ch-card'] },
     { key: 'now',      label: 'Сейчас',     ids: ['now'] },
     { key: 'gems',     label: 'Камни',      ids: ['skills-guide'], titles: ['Гайд: умения и поддержки'], open: true },
+    { key: 'items',    label: 'Предметы',   ids: ['item-links'], titles: ['Нужные предметы — где купить'], open: true },
     { key: 'tree',     label: 'Дерево',     sels: ['.tv-panel', '#tree'] },
     { key: 'craft',    label: 'Крафт',      ids: ['craft-helper'], titles: ['Помощник в крафте'] },
     { key: 'tips',     label: 'Полезное',   ids: ['tips-panel'],   titles: ['Полезное'] },
